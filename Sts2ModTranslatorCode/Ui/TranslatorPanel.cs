@@ -914,10 +914,16 @@ public static class TranslatorPanel
         if (_mod == null) { Navigate(View.Mods); return; }
         var list = ScrollList();
         int problems = 0, fmtProblems = 0, staleProblems = 0, termProblems = 0;
-        foreach (var table in _mod.EngByTable.Keys.OrderBy(t => t, StringComparer.Ordinal))
+        // 모드 원문 테이블 ∪ 디스크의 override 테이블 — 모드가 로크 파일을 통째로 빠뜨렸을 때
+        // 사용자가 폴더에 직접 만든 테이블도 목록에 보이고 편집할 수 있어야 한다.
+        var tableNames = new SortedSet<string>(_mod.EngByTable.Keys, StringComparer.Ordinal);
+        foreach (var ot in TranslationStore.OverrideTables(_mod.Id, _lang)) tableNames.Add(ot);
+        foreach (var table in tableNames)
         {
             var t = table;
             var (tot, tr, invalid) = TranslationStore.TableStatus(_mod, _lang, t);
+            // 사용자가 추가한 키(모드 원문에 없는 키) — 진행률 분모 밖이므로 따로 표시한다.
+            int custom = invalid ? 0 : TranslationStore.CustomKeyCount(_mod, _lang, t);
             int pct = tot == 0 ? 0 : (int)Math.Round(100.0 * tr / tot);
             // SmartFormat 문법이 깨진 값(JSON 으로는 유효 — 기존 JSON 경고에 안 잡힘) 개수.
             int badFmt = invalid ? 0
@@ -934,7 +940,10 @@ public static class TranslatorPanel
             {
                 Text = invalid
                     ? $"{t}.json     ⚠ JSON error — open & fix"
-                    : $"{t}.json     {pct}%  ({tr}/{tot}){(tot > tr ? $"   ◦ {tot - tr} empty" : "")}"
+                    : (tot == 0 && custom > 0
+                        ? $"{t}.json     + {custom} key(s) you added"
+                        : $"{t}.json     {pct}%  ({tr}/{tot}){(tot > tr ? $"   ◦ {tot - tr} empty" : "")}"
+                          + (custom > 0 ? $"   + {custom} added" : ""))
                       + (stale > 0 ? $"   ⚠ {stale} source-changed" : "")
                       + (term > 0 ? $"   ⚠ {term} term" : "")
                       + (badFmt > 0 ? $"   ⚠ {badFmt} bad {{format}}" : ""),
@@ -1259,6 +1268,10 @@ public static class TranslatorPanel
 
         var footer = new HBoxContainer();
         var save = ActionButton("Save"); save.Pressed += SaveEditor;
+        save.TooltipText =
+            "Save this file and apply it right away.\n"
+            + "You may also ADD keys the mod author mistyped or left out — type a new \"key\": \"text\"\n"
+            + "entry anywhere in this file. Added keys are kept and re-applied on every restart.";
         var auto = ActionButton("Auto-fill ✨");
         auto.CustomMinimumSize = new Vector2(150, 40);
         var cfgE = TranslationStore.LoadAutoConfig();
@@ -2059,14 +2072,17 @@ public static class TranslatorPanel
         UpdateTermState();  // 용어를 반영해 저장했으면 불일치가 해소된다
         var badKeys = TranslationSync.InvalidFormatKeys(_editor.Text);
         int n = TranslationSync.ReloadFromDisk();
+        // 사용자가 손수 추가한 키는 진행률 분모 밖이라 n 에 안 잡힌다 — 따로 알려 준다.
+        int custom = TranslationStore.CustomKeyCount(_mod, _lang, _table);
+        string customNote = custom > 0 ? $" + {custom} key(s) you added" : "";
         if (badKeys.Count > 0)
             SetStatus(
-                $"Saved ({n} keys active), but {badKeys.Count} entr{(badKeys.Count == 1 ? "y has" : "ies have")} "
+                $"Saved ({n} keys active{customNote}), but {badKeys.Count} entr{(badKeys.Count == 1 ? "y has" : "ies have")} "
                 + "invalid {format} syntax (unbalanced braces?) and were NOT applied: "
                 + string.Join(", ", badKeys.Take(3)) + (badKeys.Count > 3 ? $", +{badKeys.Count - 3} more" : ""),
                 true, true);
         else
-            SetStatus($"Saved & applied ({n} keys active).", true, false);
+            SetStatus($"Saved & applied ({n} keys active{customNote}).", true, false);
     }
 
     /// <summary>

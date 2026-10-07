@@ -491,6 +491,57 @@ internal static class SoloTest
                 }
             }
 
+            // ── ★v1.20.0 제보: 사용자가 손수 추가한 키가 재부팅 후 사라진다 ────────────
+            // ("I add the missing keys, they work, but they are missing after I restart.")
+            // 모드 제작자가 로크 키를 오타내거나 통째로 빠뜨리면 게임에 키가 그대로 노출된다.
+            // 사용자가 올바른 키를 override 에 직접 넣어 메우는데, 두 곳에서 그 키가 버려졌다:
+            //   ① EnsureTemplates 가 override 파일을 모드 원문 키 집합으로 재작성 → 디스크에서 삭제
+            //   ② BuildInjectTable 이 원문에 없는 키를 주입 대상에서 제외
+            {
+                const string CMod    = "ZZ_CustomKeySelfTest";
+                const string CLang   = "kor";
+                const string CTable  = "cards";              // 모드가 동봉한 테이블
+                const string CKnown  = "ZZ-CUSTOM-KNOWN";    // 모드 원문에 있는 키
+                const string CExtra  = "ZZ-CUSTOM-ADDED";    // 모드가 빠뜨린 키 — 사용자가 추가
+                const string CVal    = "사용자가 추가한 번역";
+
+                var cmod = new SupportedMod { Id = CMod, Name = "CustomKey", ContentLang = "eng", SourceLang = "eng" };
+                cmod.ByLang["eng"] = new Dictionary<string, Dictionary<string, string>>
+                { [CTable] = new Dictionary<string, string> { [CKnown] = "known original" } };
+
+                TranslationStore.EnsureTemplates(cmod, CLang); // 최초 템플릿(빈 칸) 생성
+                TranslationStore.SaveOverrideText(CMod, CLang, CTable,
+                    $"{{\"{CKnown}\":\"알려진 번역\",\"{CExtra}\":\"{CVal}\"}}");
+
+                // 재부팅 시뮬레이션 — 부팅 스캔이 매번 돌리는 템플릿 재생성.
+                TranslationStore.EnsureTemplates(cmod, CLang);
+
+                var after = TranslationStore.LoadNonEmptyOverrides(CMod, CLang, CTable);
+                Assert(after.TryGetValue(CExtra, out var cav) && cav == CVal,
+                    "user-added key survives the template rebuild (= survives a restart)");
+
+                var binj = TranslationStore.BuildInjectTable(cmod, CLang, CTable);
+                Assert(binj.TryGetValue(CExtra, out var cbv) && cbv == CVal,
+                    "user-added key IS injected even though the mod's source lacks it");
+
+                // 모드가 통째로 빠뜨린 테이블 — override 파일만으로 주입 대상에 들어와야 한다.
+                const string CNewTable = "ZZ_custom_table";
+                TranslationStore.SaveOverrideText(CMod, CLang, CNewTable, $"{{\"{CExtra}2\":\"{CVal}\"}}");
+                Assert(TranslationStore.OverrideTables(CMod, CLang).Contains(CNewTable),
+                    "a table the mod never shipped is discovered from the overrides folder");
+
+                // 값이 빈 여분 키는 재생성 때 정리된다(모드에서 제거된 옛 키의 껍데기 — 누적 방지).
+                TranslationStore.SaveOverrideText(CMod, CLang, CTable,
+                    $"{{\"{CKnown}\":\"\",\"ZZ-CUSTOM-EMPTY\":\"\"}}");
+                TranslationStore.EnsureTemplates(cmod, CLang);
+                Assert(!TranslationStore.OverrideText(CMod, CLang, CTable).Contains("ZZ-CUSTOM-EMPTY"),
+                    "empty extra key is pruned on rebuild (no junk accumulates)");
+
+                // 정리: 합성 override 중화(다음 실행 오염 방지).
+                TranslationStore.SaveOverrideText(CMod, CLang, CTable, "{}");
+                TranslationStore.SaveOverrideText(CMod, CLang, CNewTable, "{}");
+            }
+
             // ── 원문 변경(stale) 감지 — baseline 스냅샷 vs 현재 원문 ─────────────
             // 게임 없이 결정적으로: 번역 저장 시 baseline 이 기록되고, 원문이 바뀐 항목만 stale 로
             // 잡히며, 무관한 키를 저장해도 낡음이 유지되고, 재번역하면 해소되는지 검증한다.

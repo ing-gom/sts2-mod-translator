@@ -411,6 +411,9 @@ public static class TranslationSync
             // 번역을 비웠을 때의 복귀는 ApplyToTable 의 장부(덮기 직전 값)가 처리한다.
             var tables = new HashSet<string>(mod.EngByTable.Keys, StringComparer.Ordinal);
             if (bundledForMod != null) foreach (var t in bundledForMod.Keys) tables.Add(t);
+            // 모드가 동봉하지 않은 테이블이라도 사용자가 override 파일을 만들어 뒀으면 주입 대상이다
+            // (모드 제작자가 로크 파일 자체를 빠뜨린 경우의 구제 경로).
+            foreach (var t in TranslationStore.OverrideTables(mod.Id, language)) tables.Add(t);
 
             foreach (var table in tables)
             {
@@ -460,7 +463,9 @@ public static class TranslationSync
     {
         int n = 0;
         ResetLedgerIfLanguageChanged(language);
-        foreach (var table in mod.EngByTable.Keys)
+        var tables = new HashSet<string>(mod.EngByTable.Keys, StringComparer.Ordinal);
+        foreach (var t in TranslationStore.OverrideTables(mod.Id, language)) tables.Add(t);
+        foreach (var table in tables)
         {
             var dict = TranslationStore.LoadNonEmptyOverrides(mod.Id, language, table);
             if (dict.Count == 0 && !HasLedger(mod.Id, table)) continue;

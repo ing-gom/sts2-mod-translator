@@ -244,6 +244,29 @@ public static class TranslationStore
         Path.Combine(OverrideDir(id, lang), table + DataExt);
 
     /// <summary>
+    /// 디스크에 실제로 존재하는 (모드, 언어) override 테이블 이름. <b>모드 원문에 없는 테이블도 포함</b>한다 —
+    /// 모드 제작자가 로크 파일 하나를 통째로 빠뜨린 경우, 사용자가 폴더에 <c>{table}.txt</c> 를 직접 만들어
+    /// 메울 수 있어야 하기 때문. 레거시 <c>.json</c> 파일도 같은 이름으로 합쳐 돌려준다.
+    /// </summary>
+    public static List<string> OverrideTables(string id, string lang)
+    {
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        try
+        {
+            string dir = OverrideDir(id, lang);
+            if (!Directory.Exists(dir)) return new();
+            foreach (var pattern in new[] { "*" + DataExt, "*.json" })
+                foreach (var f in Directory.GetFiles(dir, pattern))
+                {
+                    string n = Path.GetFileNameWithoutExtension(f);
+                    if (!string.IsNullOrEmpty(n)) names.Add(n);
+                }
+        }
+        catch { /* 열거 실패 — 빈 목록 */ }
+        return names.ToList();
+    }
+
+    /// <summary>
     /// baseline/{id}/{lang}/{table}.txt — 각 번역 키를 <b>마지막으로 번역했을 때의 원문 스냅샷</b>.
     /// 대상 모드가 업데이트돼 원문이 바뀌면, 여기 저장된 값과 현재 원문을 비교해 "어느 항목의 원문이
     /// 바뀌었는지"(=다시 번역해야 하는지)를 키 단위로 알아낸다. 로컬 전용 — 내보내는 팩엔 포함 안 됨.
@@ -278,6 +301,13 @@ public static class TranslationStore
             var merged = new SortedDictionary<string, string>(StringComparer.Ordinal);
             foreach (var key in engDict.Keys)
                 merged[key] = existing.TryGetValue(key, out var v) ? v : ""; // 빈 값 = 미번역
+            // ★사용자가 직접 추가한 키(모드 원문에 없는 키)는 값이 있으면 보존한다 — 모드 제작자가
+            //   로크 키를 오타내거나 통째로 빠뜨린 경우, 사용자가 올바른 키를 손수 넣어 메울 수 있어야
+            //   한다. 예전엔 여기서 원문 키 집합으로 파일을 재작성해 그 키가 재부팅마다 사라졌다.
+            //   값이 빈 여분 키는 그대로 버린다(모드에서 제거된 옛 키의 빈 껍데기 정리).
+            foreach (var kv in existing)
+                if (!merged.ContainsKey(kv.Key) && !string.IsNullOrEmpty(kv.Value))
+                    merged[kv.Key] = kv.Value;
             Directory.CreateDirectory(OverrideDir(mod.Id, lang));
             WriteJson(ovrPath, merged);
         }
@@ -530,20 +560,22 @@ public static class TranslationStore
     /// 결함이었다(중국어 모드가 영어로 바뀌고 Reset 으로도 안 돌아오던 제보). 번역을 비웠을 때의
     /// "원래대로 복귀" 는 <see cref="TranslationSync"/> 의 주입 장부(덮기 직전 값 스냅샷)가 담당한다.
     /// bundled 는 설치된 번역 모드가 이 (대상모드, 언어, 테이블)에 제공한 (키→값). 없으면 null/빈 dict.
-    /// 주입 대상 키는 원문(eng) 테이블 ∪ bundled 키로 제한한다(모드에서 사라진 옛 override 키 배제).
+    /// 키 집합을 원문(eng)으로 제한하지 <b>않는다</b> — 모드 제작자가 빠뜨리거나 오타낸 로크 키를
+    /// 사용자가 직접 추가해 메울 수 있어야 하기 때문(v1.20.0 이전엔 그런 키가 조용히 버려졌다).
     /// </summary>
     public static Dictionary<string, string> BuildInjectTable(
         SupportedMod mod, string lang, string table, IReadOnlyDictionary<string, string>? bundled = null)
     {
-        var eng = mod.EngByTable.TryGetValue(table, out var e) ? e : new Dictionary<string, string>();
         var ov = ReadJson(OverridePath(mod.Id, lang, table));
 
         var result = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var kv in ov)
         {
             if (string.IsNullOrEmpty(kv.Value)) continue;                 // 미번역 — 원본 그대로 둔다
-            if (!eng.ContainsKey(kv.Key)
-                && (bundled == null || !bundled.ContainsKey(kv.Key))) continue; // 모드에 없는 옛 키
+            // ★원문(eng)에 없는 키도 주입한다. 모드 제작자가 로크 키를 오타내거나 빠뜨려 게임에
+            //   키가 그대로 노출되는 경우, 사용자가 올바른 키를 손수 추가해 메우는 유일한 방법이다.
+            //   (모드에서 제거된 옛 키가 섞여 들어올 수 있으나, 게임이 쓰지 않는 키는 테이블에
+            //    죽은 항목 하나로 남을 뿐이고 ApplyToTable 의 장부가 복원을 처리한다.)
             result[kv.Key] = kv.Value;                                    // 1) 로컬 번역값
         }
         if (bundled != null)
@@ -621,6 +653,19 @@ public static class TranslationStore
                                 && SupportedMod.IsTranslatable(src)
                                 && !string.IsNullOrEmpty(kv.Value));
         return (total, tr, false);
+    }
+
+    /// <summary>
+    /// 사용자가 손수 추가한 키 수 — override 에는 값이 있는데 모드 원문(eng) 테이블엔 없는 키.
+    /// 모드 제작자가 빠뜨리거나 오타낸 로크 키를 메운 항목으로, 진행률(<see cref="TableStatus"/>)의
+    /// 분모(=모드 원문 키)에는 들어가지 않으므로 UI 에서 따로 센다.
+    /// </summary>
+    public static int CustomKeyCount(SupportedMod mod, string lang, string table)
+    {
+        var eng = mod.EngByTable.TryGetValue(table, out var e) ? e : null;
+        if (!TryReadJson(OverridePath(mod.Id, lang, table), out var ov, out _)) return 0;
+        return ov.Count(kv => !string.IsNullOrEmpty(kv.Value)
+                              && (eng == null || !eng.ContainsKey(kv.Key)));
     }
 
     /// <summary>override 파일의 raw 텍스트(편집기 표시용). 없으면 "{}".</summary>
@@ -733,7 +778,10 @@ public static class TranslationStore
         SupportedMod mod, string lang)
     {
         var byTable = new Dictionary<string, Dictionary<string, string>>();
-        foreach (var table in mod.EngByTable.Keys)
+        // 모드 원문 테이블 ∪ 디스크에 있는 override 테이블 — 사용자가 직접 만든 테이블도 내보낸다.
+        var tables = new SortedSet<string>(mod.EngByTable.Keys, StringComparer.Ordinal);
+        foreach (var t in OverrideTables(mod.Id, lang)) tables.Add(t);
+        foreach (var table in tables)
         {
             var dict = ReadJson(OverridePath(mod.Id, lang, table));
             var nonEmpty = dict.Where(kv => !string.IsNullOrEmpty(kv.Value))
