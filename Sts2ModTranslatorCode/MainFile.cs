@@ -33,6 +33,7 @@ public class MainFile
             var harmony = new Harmony(ModId);
             harmony.PatchAll(typeof(MainFile).Assembly);
             Logger.Info($"[{ModId}] initialized — LocManager.SetLanguage hooked.");
+            Ui.HoverJumpNode.Install(); // F8 = 호버한 카드·유물·포션의 번역 항목 열기
 #if DEBUG
             SoloTest.ArmIfRequested(); // Debug 전용 solo-verify 셀프테스트(flag 없으면 no-op)
 #endif

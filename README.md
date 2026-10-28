@@ -35,6 +35,8 @@ Mods that hardcode text outside the localization system are listed as *unsupport
 
 The editor also opens from the **pause menu**, so the loop of *spot an awkward line while playing → fix it → keep going* costs you nothing but a pause. Save applies the change to the live text immediately — no restart, no rebuild, and the run is untouched.
 
+**F8 on a hovered card, relic or potion** skips the hunting entirely: hover the thing whose text looks wrong and press **F8**. The game pauses and the editor opens on that item's file in your current language, with the cursor already on its entry (the description; the title and flavor are on the neighbouring lines). Items from the base game or from mods without a translation file just show a short notice instead. If the editor still holds unsaved text from earlier, F8 brings that back first rather than discarding it.
+
 While the panel is open the game's hotkeys are suspended, so typing a translation can't leak into the game as a card play or an end-turn; they come back the moment it closes.
 
 **Esc** closes just the panel and leaves the pause menu up — press it again to resume the run. Either way nothing you typed is discarded, and if you resume with the panel still open it comes back, text and all, the next time you pause. Unsaved text only lives in the box, so press **Save** to apply it.

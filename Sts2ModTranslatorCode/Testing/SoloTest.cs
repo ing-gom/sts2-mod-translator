@@ -23,7 +23,11 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Localization;
+using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Relics;
+using MegaCrit.Sts2.Core.Runs;
 using Sts2ModTranslator.Core;
 using Sts2ModTranslator.Ui;
 
@@ -726,6 +730,10 @@ internal static class SoloTest
             }
             catch (Exception ex) { W("UI drive FAILED: " + ex.Message); }
 
+            // ── F8 호버 점프(v1.21) — 런 시작 → 유물에 마우스 → F8 → 일시정지 위 편집기가 그 키에 ──
+            try { ok &= await HoverJumpTest(); }
+            catch (Exception ex) { W("hover-jump test exception: " + ex); ok = false; }
+
             // 유저가 이어서 쓸 수 있게 원래 언어 복귀(어차피 비저장이지만 시각적으로도 원상복구).
             if (!string.Equals(originalLang, "kor", StringComparison.OrdinalIgnoreCase))
             {
@@ -737,6 +745,159 @@ internal static class SoloTest
             Flush(ok);
         }
         catch (Exception e) { W("test exception: " + e); Flush(false); }
+    }
+
+    /// <summary>
+    /// F8 호버 점프 실측. 합성 입력(마우스 이동·F8 키)을 실제 입력 파이프로 흘려 넣으므로 HoverJumpNode 의
+    /// _Input → 호버 해석 → 대상 결정 → 일시정지 오픈 → 패널 부착 대기 → 키 점프 전 구간을 탄다.
+    /// 경로 2개: ①바닐라 시작 유물 = "번역 대상 아님" 안내 ②지원 모드의 유물 = 편집기가 그 키에서 열림.
+    /// </summary>
+    private static async Task<bool> HoverJumpTest()
+    {
+        bool ok = true;
+        void Assert(bool cond, string what) { W($"assert: {what} -> {(cond ? "OK" : "FAIL")}"); ok &= cond; }
+
+        if (Engine.GetMainLoop() is not SceneTree tree) return false;
+        var scan = TranslationSync.CurrentScan;
+
+        // 1) 순수 해석: 지원 모드가 원문에 가진 카드 엔트리 → 그 모드로 해석되는가
+        var cardMod = scan?.Supported.FirstOrDefault(m => m.EngByTable.TryGetValue("cards", out var t) && t.Count > 0);
+        if (cardMod != null)
+        {
+            string ck = cardMod.EngByTable["cards"].Keys.First();
+            string entry = ck[..ck.IndexOf('.')];
+            var r = HoverJumpNode.Resolve("cards", entry);
+            Assert(r != null && r.Key.StartsWith(entry + ".", StringComparison.Ordinal),
+                $"Resolve(cards,{entry}) -> {r?.Mod.Id}/{r?.Key}");
+        }
+        else W("hover-jump: no supported mod ships a cards table — Resolve(cards) skipped");
+
+        // 2) 런 시작. ★메인 메뉴가 다 뜨기 전에 쏘면 런이 안 들어가고 로고 애니메이션이 disposed 예외로
+        //    죽는다(모드 많은 환경 실측) — NMainMenu 노드가 생길 때까지 기다린다.
+        for (int i = 0; i < 300 && FindNodeByType<MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NMainMenu>(tree.Root) == null; i++)
+            await Task.Delay(500);
+        await Task.Delay(2000);
+        var character = ModelDb.AllCharacters.First();
+        await NGame.Instance!.StartNewSingleplayerRun(character, shouldSave: false,
+            ActModel.GetDefaultList().ToList(), Array.Empty<ModifierModel>(), "SOLOTEST", GameMode.Standard, 0);
+        await Task.Delay(3500);
+        var player = RunManager.Instance?.State?.Players?.FirstOrDefault();
+        Assert(player != null, "run started");
+        if (player == null) return false;
+        await Shot("7_run");
+
+        // 3) 바닐라 시작 유물 호버 + F8 → 안내만
+        var vanillaHolder = FindAllByType<NRelicInventoryHolder>(tree.Root).FirstOrDefault();
+        Assert(vanillaHolder != null, "relic bar holder present");
+        if (vanillaHolder == null) return false;
+        var vModel = await HoverAndPress(tree, vanillaHolder);
+        W($"hover-jump: hovered model = {vModel?.Id.Entry ?? "(none)"}");
+        Assert(vModel is RelicModel, "hover resolves relic holder -> RelicModel");
+        bool vanillaIsModded = vModel != null && HoverJumpNode.Resolve("relics", vModel.Id.Entry) != null;
+        if (!vanillaIsModded)
+            Assert(HoverJumpNode.LastToast.Contains("isn't from a translatable mod"),
+                $"vanilla relic F8 -> toast ('{HoverJumpNode.LastToast}')");
+        await Shot("8_vanilla_toast");
+
+        // 4) 지원 모드의 유물 지급 → 호버 + F8 → 편집기가 그 키에서 열림
+        RelicModel? modRelic = null; string? expectKey = null;
+        foreach (var m in scan?.Supported ?? new())
+        {
+            if (!m.EngByTable.TryGetValue("relics", out var keys)) continue;
+            foreach (var k in keys.Keys)
+            {
+                string e = k[..Math.Max(0, k.IndexOf('.'))];
+                if (e.Length == 0) continue;
+                modRelic = AllModels().OfType<RelicModel>().FirstOrDefault(x => x.Id.Entry == e);
+                if (modRelic != null) { expectKey = HoverJumpNode.Resolve("relics", e)?.Key; break; }
+            }
+            if (modRelic != null) break;
+        }
+        if (modRelic == null) { W("hover-jump: no modded relic resolvable in ModelDb — editor-jump path skipped"); return ok; }
+        W($"hover-jump: granting modded relic {modRelic.Id.Entry} (expect key {expectKey})");
+        await RelicCmd.Obtain(modRelic.ToMutable(), player);
+        await Task.Delay(1200);
+
+        var holder = FindAllByType<NRelicInventoryHolder>(tree.Root)
+            .FirstOrDefault(h => HoverJumpNode.ModelFromAncestors(h)?.Id.Entry == modRelic.Id.Entry);
+        Assert(holder != null, "modded relic appears in relic bar");
+        if (holder == null) return false;
+        var mModel = await HoverAndPress(tree, holder);
+        Assert(mModel?.Id.Entry == modRelic.Id.Entry, $"hover resolves modded relic ({mModel?.Id.Entry})");
+
+        bool opened = false;
+        for (int i = 0; i < 30 && !opened; i++) { await Task.Delay(100); opened = TranslatorPanel.IsOpen; }
+        Assert(HoverJumpNode.IsPauseMenuOpen(), "pause menu opened by F8");
+        Assert(opened, "translator panel visible");
+        await Task.Delay(500);
+        var ed = typeof(TranslatorPanel).GetField("_editor",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as TextEdit;
+        string caretLine = ed == null ? "" : ed.GetLine(ed.GetCaretLine());
+        W($"hover-jump: editor caret line = {caretLine.Trim()}");
+        Assert(expectKey != null && caretLine.Contains($"\"{expectKey}\""), "editor caret on the relic's key");
+        await Shot("9_editor_jump");
+
+        // 패널이 열린 동안 F8 은 무시(타이핑 보호) — 상태가 그대로여야 한다
+        PressF8();
+        await Task.Delay(300);
+        Assert(TranslatorPanel.IsOpen, "F8 while panel open is ignored");
+
+        // 저장 안 한 글이 있는 채로 패널을 닫고 다시 F8 → 편집기를 갈아엎지 않아야 한다
+        if (ed != null && expectKey != null)
+        {
+            const string marker = "/*unsaved-marker*/";
+            ed.Text += marker;
+            typeof(TranslatorPanel).GetMethod("Hide",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.Invoke(null, null);
+            await Task.Delay(200);
+            HoverJumpNode.Request(HoverJumpNode.Resolve("relics", modRelic.Id.Entry)!);
+            await Task.Delay(800);
+            var ed2 = typeof(TranslatorPanel).GetField("_editor",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as TextEdit;
+            Assert(TranslatorPanel.IsOpen && ed2 != null && ed2.Text.Contains(marker),
+                "F8 with unsaved edits keeps the text (panel reopened, not rebuilt)");
+            await Shot("10_unsaved_guard");
+            if (ed2 != null) ed2.Text = ed2.Text.Replace(marker, ""); // 정리(저장하지 않음)
+        }
+        return ok;
+    }
+
+    /// <summary>노드 중앙으로 마우스를 옮기고(실제 모션 이벤트) F8 을 누른다. 그 시점의 호버 해석 결과를 돌려준다.</summary>
+    private static async Task<MegaCrit.Sts2.Core.Models.AbstractModel?> HoverAndPress(SceneTree tree, Control target)
+    {
+        var vp = tree.Root;
+        var canvasPos = target.GetGlobalTransformWithCanvas() * (target.Size / 2);
+        var winPos = vp.GetScreenTransform() * canvasPos;
+        // 런 직후엔 화면 전환이 입력을 잠깐 막는다(실측: 첫 호버가 null) — 호버가 잡힐 때까지 다시 민다.
+        // 사람이 마우스를 올려도 그 순간엔 게임 툴팁조차 안 뜨는 구간이라 기능 결함이 아니다.
+        for (int i = 0; i < 15; i++)
+        {
+            vp.WarpMouse(canvasPos);
+            Input.ParseInputEvent(new InputEventMouseMotion { Position = winPos, GlobalPosition = winPos });
+            await Task.Delay(400);
+            if (vp.GuiGetHoveredControl() != null) break;
+        }
+        W($"hover-jump: mouse -> {canvasPos} (window {winPos}), hovered control = {vp.GuiGetHoveredControl()?.GetType().Name ?? "null"}");
+        var model = HoverJumpNode.FindHoveredModel(vp);
+        PressF8();
+        await Task.Delay(400);
+        return model;
+    }
+
+    private static void PressF8()
+    {
+        Input.ParseInputEvent(new InputEventKey { Keycode = Key.F8, PhysicalKeycode = Key.F8, Pressed = true });
+        Input.ParseInputEvent(new InputEventKey { Keycode = Key.F8, PhysicalKeycode = Key.F8, Pressed = false });
+    }
+
+    /// <summary>ModelDb 의 flat 레지스트리(_contentById) — 풀 파생 목록(AllRelics)은 모드가 깨면 throw 한다.</summary>
+    private static IEnumerable<MegaCrit.Sts2.Core.Models.AbstractModel> AllModels()
+    {
+        var f = typeof(ModelDb).GetField("_contentById",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        if (f?.GetValue(null) is System.Collections.IDictionary d)
+            foreach (var v in d.Values)
+                if (v is MegaCrit.Sts2.Core.Models.AbstractModel m) yield return m;
     }
 
     // Godot 루트 뷰포트를 selftest.sp.<name>.png 로 저장(시각 증거 필수).

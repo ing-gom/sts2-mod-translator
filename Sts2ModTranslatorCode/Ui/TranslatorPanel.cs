@@ -157,6 +157,70 @@ public static class TranslatorPanel
         }
     }
 
+    // ── 호버 점프(F8) ──────────────────────────────────────
+    /// <summary>호버한 카드·유물·포션이 가리키는 번역 항목(<see cref="HoverJumpNode"/> 가 만든다).</summary>
+    public sealed record JumpTarget(SupportedMod Mod, string Table, string Key);
+
+    /// <summary>패널이 지금 화면에 떠 있는가(단축키가 타이핑을 가로채지 않도록).</summary>
+    public static bool IsOpen => _root != null && GodotObject.IsInstanceValid(_root) && _root.IsVisibleInTree();
+
+    /// <summary>편집기를 연 뒤 캐럿을 놓을 키(한 번 쓰고 비운다).</summary>
+    private static string? _jumpKey;
+
+    /// <summary>
+    /// 현재 게임 언어로 대상 파일의 편집기를 열고 그 키로 점프한다. 패널을 품은 메뉴(일시정지/메인)가
+    /// 아직 화면에 없으면 false — 호출자가 다음 프레임에 다시 시도한다(일시정지 메뉴는 첫 오픈 때
+    /// 지연 생성되고 패널 부착도 deferred 라 같은 프레임엔 없다).
+    /// </summary>
+    public static bool TryOpenAt(JumpTarget t)
+    {
+        if (_root == null || !GodotObject.IsInstanceValid(_root)) return false;
+        if (_root.GetParent() is not CanvasItem host || !host.IsVisibleInTree()) return false;
+
+        // 호버하던 대상의 툴팁은 별도 레이어라 패널 위에 남아 참조 헤더를 가린다(실측) — 걷어 낸다.
+        MegaCrit.Sts2.Core.Nodes.HoverTips.NHoverTipSet.Clear();
+
+        // 숨겨 둔 편집기에 저장 안 한 글이 있으면 갈아엎지 않는다 — 일시정지를 닫아도 글은 보존된다는
+        // 약속(README)을 F8 이 깨면 안 된다. 그 화면을 그대로 다시 보여 주고 이유만 알린다.
+        if (_view == View.Editor && _mod != null && _editor != null && GodotObject.IsInstanceValid(_editor)
+            && _editor.Text != TranslationStore.OverrideText(_mod.Id, _lang, _table))
+        {
+            _root.Visible = true;
+            BlockGameHotkeys(_root);
+            SetStatus($"Unsaved changes in {_table}.json — Save (or Reload File) first, then press F8 on {t.Key.Split('.')[0]} again.", true, true);
+            return true;
+        }
+
+        _mod = t.Mod;
+        _lang = TranslationSync.CurrentLanguage();
+        _table = t.Table;
+        TranslationStore.EnsureTemplates(_mod, _lang); // 처음 여는 언어면 스켈레톤부터
+        _root.Visible = true;
+        BlockGameHotkeys(_root);
+        _jumpKey = t.Key;
+        Navigate(View.Editor);
+        return true;
+    }
+
+    /// <summary>편집기에서 <paramref name="key"/> 항목 줄로 캐럿을 옮긴다(값의 닫는 따옴표 앞).</summary>
+    private static void JumpToKey(string key)
+    {
+        if (_editor == null || !GodotObject.IsInstanceValid(_editor)) return;
+        int n = _editor.GetLineCount();
+        for (int i = 0; i < n; i++)
+        {
+            var m = EntryKeyRx.Match(_editor.GetLine(i));
+            if (!m.Success || m.Groups[1].Value != key) continue;
+            _editor.SetCaretLine(i);
+            _editor.SetCaretColumn(Math.Max(0, _editor.GetLine(i).LastIndexOf('"')));
+            _editor.CenterViewportToCaret();
+            _editor.GrabFocus();
+            SetStatus($"Jumped to {key} (line {i + 1}).", true, false);
+            return;
+        }
+        SetStatus($"{key} isn't in this file.", true, true);
+    }
+
     private static void ShowPanel()
     {
         if (_root == null || !GodotObject.IsInstanceValid(_root)) return;
@@ -1309,6 +1373,13 @@ public static class TranslatorPanel
         footer.AddChild(save); footer.AddChild(auto); footer.AddChild(reload);
         footer.AddChild(up); footer.AddChild(reset);
         _content.AddChild(footer);
+
+        // F8 로 들어왔으면 그 키로. 레이아웃이 잡힌 뒤라야 CenterViewportToCaret 가 먹으므로 한 프레임 미룬다.
+        if (_jumpKey is { } jk)
+        {
+            _jumpKey = null;
+            Callable.From(() => JumpToKey(jk)).CallDeferred();
+        }
     }
 
     // ── 빈 항목 탐색 ────────────────────────────────────────────
