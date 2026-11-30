@@ -164,7 +164,7 @@ public static class TranslationSync
         _scan = scan;
         _lastLoadedCount = loaded;
         MainFile.Logger.Info(
-            $"[Sts2ModTranslator] scan: supported={scan.Supported.Count} unsupported={scan.Unsupported.Count}");
+            $"[Sts2ModTranslator] scan: supported={scan.Supported.Count} unsupported={scan.CantTranslate.Count()} no_text={scan.NoText.Count()}");
         return _scan;
     }
 

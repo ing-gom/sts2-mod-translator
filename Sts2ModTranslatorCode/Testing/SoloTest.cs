@@ -99,6 +99,22 @@ internal static class SoloTest
             Assert(scan?.Bundled.Providers.Any(p => p.Id == PackId) == true,
                 $"gate-test pack '{PackId}' detected as provider");
 
+            // 미지원 분류: localization/ 없음 = 텍스트 없음, 있으나 못 씀(자체 로드·파싱 실패) = 번역 불가.
+            if (scan != null)
+            {
+                W($"classify: supported={scan.Supported.Count} cant={scan.CantTranslate.Count()} no_text={scan.NoText.Count()}");
+                foreach (var u in scan.Unsupported)
+                {
+                    bool hasLoc = Godot.DirAccess.DirExistsAbsolute($"res://{u.Id}/localization");
+                    bool expectNoText = !hasLoc;
+                    if (u.NoText != expectNoText)
+                        Assert(false, $"classify {u.Id}: NoText={u.NoText} expected {expectNoText}");
+                }
+                Assert(scan.Unsupported.All(u => !u.NoText || !Godot.DirAccess.DirExistsAbsolute($"res://{u.Id}/localization")),
+                    "no NoText mod ships localization/");
+                Assert(scan.NoText.Any() && scan.CantTranslate.Any(), "both unsupported kinds present in this install");
+            }
+
             int invalid = TranslationSync.LastInjectInvalidCount;
             W($"LastInjectInvalidCount = {invalid}");
             Assert(invalid >= 1, "gate rejected >=1 broken entry during inject");
@@ -661,7 +677,7 @@ internal static class SoloTest
                 // 패널은 메인메뉴 버튼 패치가 붙여 준다 — 모드가 많은 환경에선 이 시점보다 늦을 수
                 // 있어 즉시 판정하면 레이스로 스킵된다(실측: 3회 중 1회만 부착). 잠깐 기다린다.
                 bool paneled = false;
-                for (int w = 0; w < 40 && !paneled; w++)
+                for (int w = 0; w < 600 && !paneled; w++) // 최대 120초 — 모드 많은 환경은 메인메뉴가 ~56초 걸림
                 {
                     paneled = tp.GetField("_root", flags)?.GetValue(null) != null;
                     if (!paneled) await Task.Delay(200);
@@ -686,6 +702,16 @@ internal static class SoloTest
                         await Shot("4_languages_" + mod.ContentLang);
                     }
                     else W("UI drive: no supported mod to open");
+
+                    // 미지원 화면 — 번역 불가 / 텍스트 없음 두 섹션이 나뉘어 그려지는지.
+                    {
+                        var viewType = tp.GetNestedType("View", System.Reflection.BindingFlags.NonPublic);
+                        tp.GetMethod("Navigate", flags)?.Invoke(null, new[] { Enum.Parse(viewType!, "Unsupported") });
+                        await Task.Delay(450);
+                        await Shot("4b_unsupported");
+                        tp.GetMethod("Navigate", flags)?.Invoke(null, new[] { Enum.Parse(viewType!, "Mods") });
+                        await Task.Delay(200);
+                    }
 
                     // ── 자동번역 설정 모달(v1.19) — 공급자 선택 UI 가 실제로 그려지는지 ──
                     // 로직 assert 로는 레이아웃 붕괴(칸 겹침·잘림)를 못 잡는다. 두 공급자 상태를
@@ -778,8 +804,8 @@ internal static class SoloTest
             await Task.Delay(500);
         await Task.Delay(2000);
         var character = ModelDb.AllCharacters.First();
-        await NGame.Instance!.StartNewSingleplayerRun(character, shouldSave: false,
-            ActModel.GetDefaultList().ToList(), Array.Empty<ModifierModel>(), "SOLOTEST", GameMode.Standard, 0);
+        // 0.113+ 는 CharacterModel 대신 Player + isCustomGame — 브랜치 무관하게 리플렉션으로 맞춘다.
+        await TestRunCompat.StartSoloRun(character, ActModel.GetDefaultList().ToList(), "SOLOTEST");
         await Task.Delay(3500);
         var player = RunManager.Instance?.State?.Players?.FirstOrDefault();
         Assert(player != null, "run started");

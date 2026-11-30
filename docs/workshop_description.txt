@@ -65,7 +65,7 @@ Turn your work into its own mod — just like other mods reference [b]baselib[/b
 [h2]Scope & compatibility[/h2]
 [list]
 [*]Works with mods that ship a standard localization folder — most well-made content mods (e.g. custom characters).
-[*]Mods that hardcode text, register it at runtime, or load their own localization outside the game's system are listed as [i]unsupported[/i] — tap the entry to see each mod and the exact reason.
+[*]Mods with no localization files (skins, art, or text written in code) are listed as [i]no translatable text[/i], apart from the few that can't be translated — tap the entry to see which & why.
 [*]Even mods that ship no English ([i]eng[/i]) table work — the richest language they do ship becomes the reference to translate from.
 [*][b]No load-order requirement[/b] — translations are always applied last automatically.
 [/list]

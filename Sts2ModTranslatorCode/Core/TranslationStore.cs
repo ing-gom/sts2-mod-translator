@@ -1291,11 +1291,16 @@ public static class TranslationStore
             generated = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
             target_lang = lang,
             supported_count = scan.Supported.Count,
-            unsupported_count = scan.Unsupported.Count,
+            unsupported_count = scan.CantTranslate.Count(),
+            no_text_count = scan.NoText.Count(),
             supported,
-            unsupported = scan.Unsupported
+            unsupported = scan.CantTranslate
                 .OrderBy(m => m.Id, StringComparer.Ordinal)
                 .Select(m => new { id = m.Id, name = m.Name, reason = m.Reason })
+                .ToArray(),
+            no_text = scan.NoText
+                .OrderBy(m => m.Id, StringComparer.Ordinal)
+                .Select(m => new { id = m.Id, name = m.Name })
                 .ToArray(),
             // 설치된 번역 모드(Sts2ModTranslator 를 참조해 번역을 동봉한 모드)들.
             translation_packs = scan.Bundled.Providers

@@ -63,12 +63,27 @@ public sealed class UnsupportedMod
     public string Id = "";
     public string Name = "";
     public string Reason = "";
+
+    /// <summary>
+    /// localization/ 폴더가 없어 번역할 텍스트를 <b>찾지 못한</b> 모드(스킨·아트·커서 같은 텍스트 없는 모드,
+    /// 또는 텍스트를 코드에 직접 적은 모드 — 밖에서는 둘을 구분할 수 없다. 스킨 모드도 대부분 DLL 이 있다).
+    /// "번역 불가"(로크 파일은 있으나 쓸 수 없음)와 분리해 미지원 개수에서 빼고 따로 보여 준다 —
+    /// 미지원 목록이 스킨 모드로 가득 차면 기능이 고장난 것처럼 보인다(창작마당 피드백 2026-11-30).
+    /// </summary>
+    public bool NoText;
 }
 
 public sealed class ScanResult
 {
     public List<SupportedMod> Supported = new();
+    /// <summary>번역 불가 + 텍스트 없음 모두. 화면·로그는 <see cref="CantTranslate"/> / <see cref="NoText"/> 로 나눠 쓴다.</summary>
     public List<UnsupportedMod> Unsupported = new();
+
+    /// <summary>로크 파일은 있으나 게임 로크 테이블을 거치지 않거나 읽을 수 없어 주입할 수 없는 모드.</summary>
+    public IEnumerable<UnsupportedMod> CantTranslate => Unsupported.Where(u => !u.NoText);
+
+    /// <summary>localization/ 이 없어 번역할 텍스트를 찾지 못한 모드.</summary>
+    public IEnumerable<UnsupportedMod> NoText => Unsupported.Where(u => u.NoText);
 
     /// <summary>
     /// 설치된 "번역 모드"(Sts2ModTranslator 를 참조해 번역 JSON 을 동봉한 모드)가 제공하는
@@ -108,8 +123,8 @@ public static class ModLocScanner
                 if (isProvider) continue; // 번역 모드 — 미지원 아님
                 result.Unsupported.Add(new UnsupportedMod
                 {
-                    Id = id, Name = name,
-                    Reason = "no localization/ folder — hardcoded, runtime-registered, or cosmetic (no translatable text)"
+                    Id = id, Name = name, NoText = true,
+                    Reason = "no localization/ folder — no text, or text written directly in the mod's code"
                 });
                 continue;
             }

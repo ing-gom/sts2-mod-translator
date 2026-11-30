@@ -12,7 +12,7 @@ STS2 stores text in named localization tables (`LocManager` / `LocTable`). Mods 
 2. Writes editable template files (`overrides/`) plus a read-only `source/` reference of the original text.
 3. On every language load, merges your non-empty translations back into the live tables (applied **last**, so it always wins — no load-order requirement).
 
-Mods that hardcode text outside the localization system are listed as *unsupported*.
+Mods without localization files — skins, art, or mods that write their text directly in code — are listed as having *no translatable text*; mods that ship localization files the tool can't use (self-loaded, unreadable) are listed as *can't be translated*.
 
 ## Usage
 

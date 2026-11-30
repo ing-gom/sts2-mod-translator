@@ -358,7 +358,7 @@ public static class TranslatorPanel
                 View.Languages => _mod?.Name ?? "",
                 View.Files => $"{_mod?.Name}  /  {_lang}",
                 View.Editor => $"{_mod?.Name}  /  {_lang}  /  {_table}.json",
-                View.Unsupported => "Unsupported mods",
+                View.Unsupported => "Mods without translatable text",
                 View.ExportPack => "Bundle a translation pack",
                 _ => "STS2 Mod Translator",
             };
@@ -428,6 +428,19 @@ public static class TranslatorPanel
         _content!.AddChild(banner);
 
         var list = ScrollList();
+        // 지원 모드가 하나도 없을 때 빈 목록만 보이면 고장으로 읽힌다 — 무엇이 번역되는지 먼저 설명.
+        if (scan.Supported.Count == 0)
+        {
+            var none = Lbl(
+                "None of your installed mods can be translated here. This tool translates text that a mod "
+                + "keeps in the game's localization files (localization/<lang>/*.json) — most content mods "
+                + "(new characters, cards, relics) do. Skin/art mods have no text, and many QoL mods write "
+                + "their text directly in code, which can't be reached from outside. Ask the mod's author to "
+                + "move its text into localization files to make it translatable.", WHITE);
+            none.AutowrapMode = Godot.TextServer.AutowrapMode.Word;
+            none.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            ListVBox(list).AddChild(none);
+        }
         int outdated = 0;
         foreach (var m in scan.Supported.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
@@ -457,9 +470,15 @@ public static class TranslatorPanel
             ListVBox(list).AddChild(Lbl(
                 $"({scan.Bundled.Providers.Count} translation pack(s) installed — applied automatically. "
                 + "Open a mod ▸ Edit, then pick \"pack: <lang>\" in Reference to view its text.)", GOLD));
-        if (scan.Unsupported.Count > 0)
+        // 텍스트 없는 모드(스킨·아트)는 "미지원" 개수에서 뺀다 — 고칠 것이 없는데 실패처럼 보이지 않게.
+        int cant = scan.CantTranslate.Count(), noText = scan.NoText.Count();
+        if (cant + noText > 0)
         {
-            var ub = RowButton($"▸ {scan.Unsupported.Count} unsupported mods — tap to see which & why");
+            string label = noText > 0
+                ? $"▸ {noText} mod(s) have no translatable text (skins, art, QoL)"
+                  + (cant > 0 ? $" · {cant} can't be translated" : "") + " — tap for details"
+                : $"▸ {cant} mod(s) can't be translated — tap for details";
+            var ub = RowButton(label);
             ub.AddThemeColorOverride("font_color", GRAY);
             ub.Pressed += () => Navigate(View.Unsupported);
             ListVBox(list).AddChild(ub);
@@ -493,28 +512,59 @@ public static class TranslatorPanel
         var scan = TranslationSync.CurrentScan;
         if (scan == null || scan.Unsupported.Count == 0)
         {
-            _content!.AddChild(Lbl("No unsupported mods.", GRAY));
+            _content!.AddChild(Lbl("All installed mods can be translated.", GRAY));
             return;
         }
 
-        _content!.AddChild(Lbl(
-            "These installed mods can't be translated here because they ship no readable "
-            + "localization tables (runtime-merged or hardcoded text).", GRAY));
-
         var list = ScrollList();
-        foreach (var u in scan.Unsupported.OrderBy(u => u.Id, StringComparer.Ordinal))
+        var cant = scan.CantTranslate.OrderBy(u => u.Id, StringComparer.Ordinal).ToList();
+        var noText = scan.NoText.OrderBy(u => u.Id, StringComparer.Ordinal).ToList();
+
+        if (cant.Count > 0)
         {
-            var row = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-            var name = new Label { Text = u.Name.Length > 0 && u.Name != u.Id ? $"{u.Name}  ({u.Id})" : u.Id };
-            name.AddThemeFontSizeOverride("font_size", 18);
-            name.AddThemeColorOverride("font_color", WHITE);
-            row.AddChild(name);
+            AddSectionHeader(list, $"Can't be translated ({cant.Count})",
+                "These mods ship localization files, but load them by themselves or the files couldn't be read, "
+                + "so translations can't be applied from outside.");
+            foreach (var u in cant) AddUnsupportedRow(list, u, showReason: true);
+        }
+        if (noText.Count > 0)
+        {
+            AddSectionHeader(list, $"No translatable text ({noText.Count})",
+                "These mods have no localization files (localization/<lang>/*.json). Most are skins, art, cursors or "
+                + "tweaks with no text at all — nothing is wrong with them. If one does show text in-game, it's "
+                + "written directly in its code; its author can make it translatable by moving that text into "
+                + "localization files.");
+            foreach (var u in noText) AddUnsupportedRow(list, u, showReason: false);
+        }
+    }
+
+    private static void AddSectionHeader(ScrollContainer list, string title, string blurb)
+    {
+        var h = new Label { Text = title };
+        h.AddThemeFontSizeOverride("font_size", 20);
+        h.AddThemeColorOverride("font_color", GOLD);
+        ListVBox(list).AddChild(h);
+        var b = Lbl(blurb, GRAY);
+        b.AutowrapMode = Godot.TextServer.AutowrapMode.Word;
+        b.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        ListVBox(list).AddChild(b);
+    }
+
+    private static void AddUnsupportedRow(ScrollContainer list, UnsupportedMod u, bool showReason)
+    {
+        var row = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        var name = new Label { Text = u.Name.Length > 0 && u.Name != u.Id ? $"{u.Name}  ({u.Id})" : u.Id };
+        name.AddThemeFontSizeOverride("font_size", 18);
+        name.AddThemeColorOverride("font_color", showReason ? WHITE : GRAY);
+        row.AddChild(name);
+        if (showReason)
+        {
             var reason = new Label { Text = "    " + u.Reason };
             reason.AddThemeFontSizeOverride("font_size", 15);
             reason.AddThemeColorOverride("font_color", GRAY);
             row.AddChild(reason);
-            ListVBox(list).AddChild(row);
         }
+        ListVBox(list).AddChild(row);
     }
 
     // ── 뷰: 언어 목록 ───────────────────────────────────────
