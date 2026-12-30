@@ -508,6 +508,59 @@ internal static class SoloTest
                     TranslationSync.InjectOriginalOverrides(mgr, nmod, "kor");
                     Assert(nt.GetRawText(NKeyT) == Live,
                         $"cleared translation restores the pre-injection value (got '{nt.GetRawText(NKeyT)}')");
+
+                    // ── 원문 보기(v1.22.0) — 같은 키를 두 모드가 번역해도 진짜 원문이 나오고, 끄면 돌아온다.
+                    const string OMod2 = "ZZ_ShowOriginalSelfTest2";
+                    const string OShared = "ZZ-ORIGVIEW-SHARED", OAbsent = "ZZ-ORIGVIEW-ABSENT";
+                    nt.MergeWith(new Dictionary<string, string> { [OShared] = Live });
+                    var omods = new[] { NMod, OMod2 }.Select(id =>
+                    {
+                        var sm = new SupportedMod { Id = id, Name = id, ContentLang = "kor", SourceLang = "eng" };
+                        sm.ByLang["eng"] = new Dictionary<string, Dictionary<string, string>>
+                        { [Table] = new Dictionary<string, string> { [OShared] = NEng, [OAbsent] = NEng } };
+                        TranslationStore.SaveOverrideText(id, "kor", Table,
+                            $"{{\"{OShared}\":\"tr {id}\",\"{OAbsent}\":\"tr {id}\"}}");
+                        return sm;
+                    }).ToList();
+                    foreach (var sm in omods) TranslationSync.InjectOriginalOverrides(mgr, sm, "kor");
+                    Assert(nt.GetRawText(OShared) == "tr " + OMod2 && nt.GetRawText(OAbsent) == "tr " + OMod2,
+                        "original-view setup: later mod's translation wins");
+
+                    TranslationSync.SetShowOriginal(true);
+                    Assert(nt.GetRawText(OShared) == Live, $"show originals: pre-injection text (got '{nt.GetRawText(OShared)}')");
+                    Assert(nt.GetRawText(OAbsent) == NEng, $"show originals: mod source for absent key (got '{nt.GetRawText(OAbsent)}')");
+                    if (nt.HasEntry(ValidKey)) W("  pack-only key without any original stays: " + nt.GetRawText(ValidKey));
+
+                    TranslationSync.SetShowOriginal(false);
+                    foreach (var sm in omods) TranslationSync.InjectOriginalOverrides(mgr, sm, "kor");
+                    Assert(nt.GetRawText(OShared) == "tr " + OMod2 && nt.GetRawText(OAbsent) == "tr " + OMod2,
+                        "show translations: translations are back");
+
+                    // 실제 지원 모드: 전환이 실제 주입 경로로 왕복하는지(번역 있는 모드가 있을 때).
+                    string Snap() => string.Join("\u0001", scan!.Supported.SelectMany(m => m.EngByTable.SelectMany(tb =>
+                    {
+                        LocTable? lt = null; try { lt = mgr.GetTable(tb.Key); } catch { }
+                        return tb.Value.Keys.Select(k => lt != null && lt.HasEntry(k) ? lt.GetRawText(k) : "");
+                    })));
+                    if (scan != null)
+                    {
+                        string trText = Snap();
+                        TranslationSync.SetShowOriginal(true); string ogText = Snap();
+                        await Shot("2b_originals");
+                        TranslationSync.SetShowOriginal(false); string backText = Snap();
+                        int diff = trText.Split('\u0001').Zip(ogText.Split('\u0001')).Count(p => p.First != p.Second);
+                        W($"real mods: {diff} entries switch between original and translation");
+                        Assert(backText == trText, "real mods: toggling on and off is lossless");
+                    }
+
+                    // 게임에 없는 테이블 = 적용 불가로 보고된다(진행률 100% 인데 화면에 안 나오던 제보 유형).
+                    TranslationStore.SaveOverrideText(OMod2, "kor", "ZZ_no_such_table", "{\"A\":\"b\"}");
+                    var lostT = TranslationSync.UnappliedTables(omods[1], "kor");
+                    Assert(lostT.Count == 1 && lostT[0] == "ZZ_no_such_table",
+                        $"table unknown to the game is reported as not applied (got {string.Join(",", lostT)})");
+                    foreach (var tn in new[] { Table, "ZZ_no_such_table" })
+                        TranslationStore.SaveOverrideText(OMod2, "kor", tn, "{}");
+                    TranslationStore.SaveOverrideText(NMod, "kor", Table, "{}");
                 }
             }
 
@@ -805,7 +858,10 @@ internal static class SoloTest
         await Task.Delay(2000);
         var character = ModelDb.AllCharacters.First();
         // 0.113+ 는 CharacterModel 대신 Player + isCustomGame — 브랜치 무관하게 리플렉션으로 맞춘다.
-        await TestRunCompat.StartSoloRun(character, ActModel.GetDefaultList().ToList(), "SOLOTEST");
+        // GetDefaultList() 는 4막을 추가하는 모드(Ruina)가 있으면 throw 한다 — 바닐라 3막을 직접 고른다.
+        var acts = new[] { "OVERGROWTH", "HIVE", "GLORY" }
+            .Select(e => AllModels().OfType<ActModel>().First(a => a.Id.Entry == e)).ToList();
+        await TestRunCompat.StartSoloRun(character, acts, "SOLOTEST");
         await Task.Delay(3500);
         var player = RunManager.Instance?.State?.Players?.FirstOrDefault();
         Assert(player != null, "run started");
@@ -824,6 +880,14 @@ internal static class SoloTest
             Assert(HoverJumpNode.LastToast.Contains("isn't from a translatable mod"),
                 $"vanilla relic F8 -> toast ('{HoverJumpNode.LastToast}')");
         await Shot("8_vanilla_toast");
+
+        // 3b) Shift+F8 → 원문 보기, 다시 → 번역. 런 도중 실제 키 입력으로.
+        PressF8(shift: true); await Task.Delay(400);
+        Assert(TranslationSync.ShowOriginal && HoverJumpNode.LastToast.Contains("ORIGINAL"),
+            $"Shift+F8 shows originals ('{HoverJumpNode.LastToast}')");
+        await Shot("8b_original_toast");
+        PressF8(shift: true); await Task.Delay(400);
+        Assert(!TranslationSync.ShowOriginal, $"Shift+F8 again shows translations ('{HoverJumpNode.LastToast}')");
 
         // 4) 지원 모드의 유물 지급 → 호버 + F8 → 편집기가 그 키에서 열림
         RelicModel? modRelic = null; string? expectKey = null;
@@ -862,6 +926,16 @@ internal static class SoloTest
         W($"hover-jump: editor caret line = {caretLine.Trim()}");
         Assert(expectKey != null && caretLine.Contains($"\"{expectKey}\""), "editor caret on the relic's key");
         await Shot("9_editor_jump");
+        var nav = typeof(TranslatorPanel).GetMethod("Navigate",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        var views = nav.GetParameters()[0].ParameterType;
+        nav.Invoke(null, new[] { Enum.Parse(views, "Mods") });
+        await Task.Delay(300);
+        await Shot("9b_mods_footer");
+        nav.Invoke(null, new[] { Enum.Parse(views, "Editor") }); // 아래 미저장 가드 검사는 편집기에서 이어진다
+        await Task.Delay(300);
+        ed = typeof(TranslatorPanel).GetField("_editor",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null) as TextEdit;
 
         // 패널이 열린 동안 F8 은 무시(타이핑 보호) — 상태가 그대로여야 한다
         PressF8();
@@ -910,10 +984,10 @@ internal static class SoloTest
         return model;
     }
 
-    private static void PressF8()
+    private static void PressF8(bool shift = false)
     {
-        Input.ParseInputEvent(new InputEventKey { Keycode = Key.F8, PhysicalKeycode = Key.F8, Pressed = true });
-        Input.ParseInputEvent(new InputEventKey { Keycode = Key.F8, PhysicalKeycode = Key.F8, Pressed = false });
+        Input.ParseInputEvent(new InputEventKey { Keycode = Key.F8, PhysicalKeycode = Key.F8, ShiftPressed = shift, Pressed = true });
+        Input.ParseInputEvent(new InputEventKey { Keycode = Key.F8, PhysicalKeycode = Key.F8, ShiftPressed = shift, Pressed = false });
     }
 
     /// <summary>ModelDb 의 flat 레지스트리(_contentById) — 풀 파생 목록(AllRelics)은 모드가 깨면 throw 한다.</summary>

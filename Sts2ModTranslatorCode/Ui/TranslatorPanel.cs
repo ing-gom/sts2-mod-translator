@@ -441,7 +441,7 @@ public static class TranslatorPanel
             none.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             ListVBox(list).AddChild(none);
         }
-        int outdated = 0;
+        int outdated = 0, unapplied = 0;
         foreach (var m in scan.Supported.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             var mod = m;
@@ -449,14 +449,17 @@ public static class TranslatorPanel
             string pack = PackTagForTarget(scan, m.Id);
             // 대상 모드가 번역 이후 업데이트됐으면 싱크 경고(내 번역 / 설치된 팩 각각).
             string sync = SyncTag(scan, m);
+            // 번역은 채웠는데 게임에 그 테이블이 없어 적용되지 못하는 경우 — 진행률 100% 와 구분해 준다.
+            string lost = TranslationSync.UnappliedTables(m, cur).Count > 0 ? "   ⚠ not fully applied" : "";
             // 폴더 이름과 실제 원문 언어가 다르면(예: 한국어 in eng/) 태그에 실제 언어를 병기.
             string srcTag = string.Equals(m.ContentLang, m.SourceLang, StringComparison.OrdinalIgnoreCase)
                 ? "" : $"  (source: {LangDisplay(m.ContentLang)})";
             // 원문이 혼합(부분 번역)이면 명시 — "✎ Edit original" 로 섞인 외국어 항목을 덮어쓸 수 있음을 알린다.
             if (m.HasMixedSource) srcTag += "  (partly translated — mixed source)";
-            var b = RowButton($"{m.Name}     [{string.Join(", ", m.ShipsLangs)}]{srcTag}{pack}{sync}");
+            var b = RowButton($"{m.Name}     [{string.Join(", ", m.ShipsLangs)}]{srcTag}{pack}{sync}{lost}");
+            if (lost.Length > 0) { b.AddThemeColorOverride("font_color", RED); unapplied++; }
             if (sync.Length > 0) { b.AddThemeColorOverride("font_color", RED); outdated++; }
-            else if (pack.Length > 0) b.AddThemeColorOverride("font_color", GOLD);
+            else if (pack.Length > 0 && lost.Length == 0) b.AddThemeColorOverride("font_color", GOLD);
             b.Pressed += () => { _mod = mod; Navigate(View.Languages); };
             ListVBox(list).AddChild(b);
         }
@@ -464,6 +467,11 @@ public static class TranslatorPanel
             ListVBox(list).AddChild(Lbl(
                 $"⚠ {outdated} mod(s) were updated after translating — their translations may be out of date. "
                 + "Open a mod to review; re-translate changed strings, then re-export the pack.", RED));
+
+        if (unapplied > 0)
+            ListVBox(list).AddChild(Lbl(
+                $"⚠ {unapplied} mod(s) have translations the game can't use. Open a mod ▸ language to see which files.",
+                RED));
 
         // 설치된 팩은 위 대상 행의 'pack: 언어 %' 태그로 표시. 내용은 모드 ▸ Edit 의 Reference 에서 본다.
         if (scan.Bundled.Any)
@@ -488,6 +496,17 @@ public static class TranslatorPanel
         var footer = new HBoxContainer();
         var of = ActionButton("Open Folder"); of.Pressed += OpenFolder;
         var rl = ActionButton("Reload"); rl.Pressed += () => { int n = TranslationSync.ReloadFromDisk(); SetStatus(WithFormatWarning($"Reloaded {n} keys."), true, TranslationSync.LastInjectInvalidCount > 0); };
+        var so = ActionButton(TranslationSync.ShowOriginal ? "Show translations" : "Show originals");
+        so.CustomMinimumSize = new Vector2(170, 40);
+        so.TooltipText = "Switch the game between the original text and your translations, without disabling any mod. "
+            + "Shortcut while playing: Shift+F8. Text already on screen may need to be reopened. "
+            + "Nothing is deleted, and the game always starts with translations on.";
+        so.Pressed += () =>
+        {
+            TranslationSync.SetShowOriginal(!TranslationSync.ShowOriginal);
+            RebuildContent();
+            SetStatus(TranslationSync.ShowOriginal ? "Showing original text." : "Showing translations.", true, false);
+        };
         var autoCfg = TranslationStore.LoadAutoConfig();
         var dk = ActionButton(autoCfg.IsReady ? $"{autoCfg.ProviderName} ✓" : "Auto-fill setup…");
         dk.CustomMinimumSize = new Vector2(170, 40);
@@ -502,7 +521,7 @@ public static class TranslatorPanel
         pk.CustomMinimumSize = new Vector2(160, 40);
         pk.TooltipText = "Bundle several mods' translations into one shareable translation pack.";
         pk.Pressed += () => Navigate(View.ExportPack);
-        footer.AddChild(of); footer.AddChild(rl); footer.AddChild(dk); footer.AddChild(ai); footer.AddChild(pk);
+        footer.AddChild(of); footer.AddChild(rl); footer.AddChild(so); footer.AddChild(dk); footer.AddChild(ai); footer.AddChild(pk);
         _content!.AddChild(footer);
     }
 
@@ -1028,6 +1047,7 @@ public static class TranslatorPanel
         if (_mod == null) { Navigate(View.Mods); return; }
         var list = ScrollList();
         int problems = 0, fmtProblems = 0, staleProblems = 0, termProblems = 0;
+        var lostTables = new System.Collections.Generic.List<string>();
         // 모드 원문 테이블 ∪ 디스크의 override 테이블 — 모드가 로크 파일을 통째로 빠뜨렸을 때
         // 사용자가 폴더에 직접 만든 테이블도 목록에 보이고 편집할 수 있어야 한다.
         var tableNames = new SortedSet<string>(_mod.EngByTable.Keys, StringComparer.Ordinal);
@@ -1048,6 +1068,10 @@ public static class TranslatorPanel
             int term = invalid ? 0
                 : TranslationStore.GlossaryIssues(_mod, _lang, t).Select(i => i.key).Distinct().Count();
 
+            // 번역은 있는데 게임에 이 이름의 테이블이 없다 — 채워도 화면에 나올 수 없다.
+            bool lost = !invalid && tr + custom > 0 && !TranslationSync.GameHasTable(t);
+            if (lost) lostTables.Add(t);
+
             var row = new HBoxContainer();
             // 깨진 JSON/포맷은 빨간색 + 경고로 표시(해당 항목 번역 미적용 상태). 정상은 진행률만.
             var lbl = new Label
@@ -1060,12 +1084,13 @@ public static class TranslatorPanel
                           + (custom > 0 ? $"   + {custom} added" : ""))
                       + (stale > 0 ? $"   ⚠ {stale} source-changed" : "")
                       + (term > 0 ? $"   ⚠ {term} term" : "")
-                      + (badFmt > 0 ? $"   ⚠ {badFmt} bad {{format}}" : ""),
+                      + (badFmt > 0 ? $"   ⚠ {badFmt} bad {{format}}" : "")
+                      + (lost ? "   ⚠ not applied (no such table in the game)" : ""),
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
             };
             // 우선순위: 미적용(빨강) > 원문변경·용어(금색) > 정상(흰색).
             lbl.AddThemeColorOverride("font_color",
-                invalid || badFmt > 0 ? RED : stale > 0 || term > 0 ? GOLD : WHITE);
+                invalid || badFmt > 0 || lost ? RED : stale > 0 || term > 0 ? GOLD : WHITE);
             if (invalid) problems++;
             if (badFmt > 0) fmtProblems++;
             if (stale > 0) staleProblems++;
@@ -1076,6 +1101,12 @@ public static class TranslatorPanel
             row.AddChild(edit); row.AddChild(up);
             ListVBox(list).AddChild(row);
         }
+
+        if (lostTables.Count > 0)
+            ListVBox(list).AddChild(LblWrap(
+                "⚠ Not applied: " + string.Join(", ", lostTables.Select(x => x + ".json"))
+                + ". The game has no text table with that name, so the mod must be showing this text in its own way "
+                + "and it can't be replaced from here. The % only counts filled entries.", RED, 900));
 
         if (problems > 0 || fmtProblems > 0)
         {
@@ -2203,7 +2234,12 @@ public static class TranslatorPanel
                 + string.Join(", ", badKeys.Take(3)) + (badKeys.Count > 3 ? $", +{badKeys.Count - 3} more" : ""),
                 true, true);
         else
-            SetStatus($"Saved & applied ({n} keys active{customNote}).", true, false);
+            SetStatus(!TranslationSync.GameHasTable(_table)
+                    ? $"Saved, but NOT applied — the game has no '{_table}' text table."
+                    : TranslationSync.ShowOriginal
+                    ? $"Saved ({n} keys{customNote}). The game is showing originals — press \"Show translations\" to see it."
+                    : $"Saved & applied ({n} keys active{customNote}).",
+                true, !TranslationSync.GameHasTable(_table));
     }
 
     /// <summary>

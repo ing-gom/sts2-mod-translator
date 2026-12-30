@@ -37,6 +37,10 @@ The editor also opens from the **pause menu**, so the loop of *spot an awkward l
 
 **F8 on a hovered card, relic or potion** skips the hunting entirely: hover the thing whose text looks wrong and press **F8**. The game pauses and the editor opens on that item's file in your current language, with the cursor already on its entry (the description; the title and flavor are on the neighbouring lines). Items from the base game or from mods without a translation file just show a short notice instead. If the editor still holds unsaved text from earlier, F8 brings that back first rather than discarding it.
 
+**Shift+F8 — original ↔ translation.** Want to see what a line originally said? Press **Shift+F8** while playing (or **Show originals** in the panel) to switch the game to the original text, and again to switch back. No mod needs to be disabled and your translations aren't touched. Text already on screen may need to be reopened, and the game always starts with translations on.
+
+**Filled in but not showing?** The % counts filled entries. If the game has no text table with that file's name, the file is marked **⚠ not applied** — that mod displays the text in its own way, so it can't be replaced from outside.
+
 While the panel is open the game's hotkeys are suspended, so typing a translation can't leak into the game as a card play or an end-turn; they come back the moment it closes.
 
 **Esc** closes just the panel and leaves the pause menu up — press it again to resume the run. Either way nothing you typed is discarded, and if you resume with the panel still open it comes back, text and all, the next time you pause. Unsaved text only lives in the box, so press **Save** to apply it.

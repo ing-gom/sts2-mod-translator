@@ -88,6 +88,7 @@ public partial class HoverJumpNode : Node
         if (TranslatorPanel.IsOpen) return; // 패널에서 타이핑 중 — 건드리지 않는다
 
         GetViewport().SetInputAsHandled();
+        if (k.ShiftPressed) { ToggleOriginal(); return; }
         try { Trigger(); }
         catch (Exception ex)
         {
@@ -125,6 +126,23 @@ public partial class HoverJumpNode : Node
         _toast.Text = text;
         _toast.Visible = true;
         _toastLeft = 3.0;
+    }
+
+    /// <summary>Shift+F8 — 모드를 끄지 않고 게임 화면을 원문 ↔ 번역으로 전환.</summary>
+    private void ToggleOriginal()
+    {
+        try
+        {
+            TranslationSync.SetShowOriginal(!TranslationSync.ShowOriginal);
+            ShowToast(TranslationSync.ShowOriginal
+                ? "Mod Translator: showing ORIGINAL text (Shift+F8 to go back)."
+                : "Mod Translator: showing translations.");
+        }
+        catch (Exception ex)
+        {
+            MainFile.Logger.Warn($"[Sts2ModTranslator] 원문 전환 실패: {ex.Message}");
+            ShowToast("Mod Translator: couldn't switch the text (see log).");
+        }
     }
 
     private void Trigger()

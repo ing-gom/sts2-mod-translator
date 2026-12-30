@@ -291,10 +291,19 @@ public static class TranslationSync
     /// <summary>장부가 기록된 언어. 언어가 바뀌면 게임이 테이블을 새로 만드므로 장부도 버린다.</summary>
     private static string? _touchedLang;
 
+    /// <summary>
+    /// 테이블 → 키 → <b>우리가 (어느 모드로든) 처음 손대기 전의 값</b>. "원문 보기" 의 출처.
+    /// <see cref="_touched"/> 를 그대로 쓰지 않는 이유: 그건 모드별이라, 두 모드가 같은 바닐라 키를
+    /// 번역하면 뒤 모드의 기록에 앞 모드의 <b>번역문</b>이 들어 있어 원문이 아니다.
+    /// </summary>
+    private static readonly Dictionary<string, Dictionary<string, string>> _originals =
+        new(StringComparer.Ordinal);
+
     private static void ResetLedgerIfLanguageChanged(string language)
     {
         if (string.Equals(_touchedLang, language, StringComparison.Ordinal)) return;
         _touched.Clear();
+        _originals.Clear();
         _touchedLang = language;
     }
 
@@ -303,6 +312,53 @@ public static class TranslationSync
     {
         try { return lt.HasEntry(key) ? lt.GetRawText(key) : null; }
         catch { return null; } // LocException 등 — '없음' 으로 취급
+    }
+
+    // ── 원문 보기(번역 일시 해제) ────────────────────────────────
+
+    /// <summary>
+    /// 번역 대신 원문을 보여 주는 중인지. 저장하지 않는다 — 켜 둔 채 재시작하면 "번역이 안 된다" 로
+    /// 읽히므로 부팅은 항상 번역 상태에서 시작한다.
+    /// </summary>
+    public static bool ShowOriginal { get; private set; }
+
+    /// <summary>원문 ↔ 번역 전환. 번역 파일은 건드리지 않고 로크 테이블의 값만 바꾼다.</summary>
+    public static void SetShowOriginal(bool on)
+    {
+        ShowOriginal = on;
+        ReloadFromDisk(); // 평소 주입 → 켜져 있으면 Inject 끝에서 원문을 덮어 쓴다 → 라벨 갱신
+    }
+
+    /// <summary>원문 보기 중이면 우리가 손댄 모든 키를 원래 값으로 덮는다(주입이 끝난 뒤 호출).</summary>
+    internal static void OverlayOriginals(LocManager locMgr)
+    {
+        if (!ShowOriginal) return;
+        foreach (var (table, values) in _originals)
+            TryGetTable(locMgr, table)?.MergeWith(values);
+    }
+
+    // ── 게임에 없는 테이블 ──────────────────────────────────
+
+    private static readonly HashSet<string> _warnedTables = new(StringComparer.Ordinal);
+
+    /// <summary>게임이 이 이름의 로크 테이블을 갖고 있는가. 없으면 번역을 넣을 곳이 없다.</summary>
+    public static bool GameHasTable(string table)
+    {
+        var mgr = LocManager.Instance;
+        return mgr == null || TryGetTable(mgr, table) != null; // 확인 불가면 헛경고하지 않는다
+    }
+
+    /// <summary>번역은 있는데 게임에 그 테이블이 없어 <b>적용되지 못하는</b> 테이블 이름들.</summary>
+    public static List<string> UnappliedTables(SupportedMod mod, string lang) =>
+        mod.EngByTable.Keys.Union(TranslationStore.OverrideTables(mod.Id, lang), StringComparer.Ordinal)
+            .Where(t => !GameHasTable(t) && TranslationStore.LoadNonEmptyOverrides(mod.Id, lang, t).Count > 0)
+            .OrderBy(t => t, StringComparer.Ordinal).ToList();
+
+    private static void WarnMissingTable(string modId, string table, int count)
+    {
+        if (count == 0 || !_warnedTables.Add(modId + "\0" + table)) return;
+        MainFile.Logger.Warn(
+            $"[Sts2ModTranslator] {count} translation(s) NOT applied: the game has no '{table}' table ({modId}).");
     }
 
     /// <summary>
@@ -367,8 +423,16 @@ public static class TranslationSync
 
             if (!_touched.TryGetValue(ledgerKey, out var led))
                 _touched[ledgerKey] = led = new Dictionary<string, string?>(StringComparer.Ordinal);
+            if (!_originals.TryGetValue(table, out var orig))
+                _originals[table] = orig = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var key in valid.Keys)
-                if (!led.ContainsKey(key)) led[key] = CurrentValue(lt, key); // 최초 1회만 스냅샷
+            {
+                if (led.ContainsKey(key)) continue; // 최초 1회만 스냅샷
+                // 테이블에 없던 키(모드가 현재 언어를 안 담은 경우)는 모드 원문이 '원래 값' 이다.
+                string? before = CurrentValue(lt, key) ?? SourceValue(fallback, key);
+                led[key] = before;
+                if (before != null) orig.TryAdd(key, before);
+            }
 
             lt.MergeWith(valid);
             return valid.Count;
@@ -378,6 +442,14 @@ public static class TranslationSync
             MainFile.Logger.Warn($"[Sts2ModTranslator] merge 실패 {where}: {ex.Message}");
             return 0;
         }
+    }
+
+    /// <summary>모드 원문에서 이 키의 표시 가능한 값(SimpleLoc 변환 후). 없거나 문법이 깨졌으면 null.</summary>
+    private static string? SourceValue(IReadOnlyDictionary<string, string>? fallback, string key)
+    {
+        if (fallback == null || !fallback.TryGetValue(key, out var raw) || string.IsNullOrEmpty(raw)) return null;
+        string text = SimpleLocCompat.Apply(raw);
+        return TryValidateFormat(text, out _) ? text : null;
     }
 
     /// <summary>이 (모드, 테이블)에 우리가 예전에 덮어쓴 키가 남아 있는지 — 복원만을 위한 방문이 필요한지 판정.</summary>
@@ -421,7 +493,7 @@ public static class TranslationSync
                 var dict = TranslationStore.BuildInjectTable(mod, language, table, bundledTbl);
                 // (원문 폴백이 빈구먹을 메울 수 있으므로 번역이 없어도 테이블을 한 번 열어 본다.)
                 LocTable? lt = TryGetTable(locMgr, table);
-                if (lt == null) continue; // 게임에 없는 테이블 — 스킵
+                if (lt == null) { WarnMissingTable(mod.Id, table, dict.Count); continue; } // 게임에 없는 테이블
                 // 주입 전 BaseLib SimpleLoc 저작 문법(#, !Var!, *gold*, [E] 등)을 STS2 네이티브로 변환하고
                 // (BaseLib 미사용 모드/일반 값은 그대로 통과 — 무해), SmartFormat 검증을 통과한 항목만 넣는다.
                 ApplyToTable(lt, mod.Id, table, dict,
@@ -440,16 +512,19 @@ public static class TranslationSync
             {
                 if (dict.Count == 0 && !HasLedger(targetId, table)) continue;
                 LocTable? lt = TryGetTable(locMgr, table);
-                if (lt == null) continue;
+                if (lt == null) { WarnMissingTable(targetId, table, dict.Count); continue; }
                 // 번역 팩(bundled)도 동일하게 SimpleLoc 문법 변환 + 검증 + 장부 기록 후 주입.
                 ApplyToTable(lt, targetId, table,
                     new Dictionary<string, string>(dict, StringComparer.Ordinal));
             }
         }
 
+        OverlayOriginals(locMgr);
+
         MainFile.Logger.Info(
             $"[Sts2ModTranslator] applied translations for '{language}': {translated} active overrides"
-            + (scan.Bundled.Any ? $", {scan.Bundled.Providers.Count} translation pack(s)" : "") + ".");
+            + (scan.Bundled.Any ? $", {scan.Bundled.Providers.Count} translation pack(s)" : "")
+            + (ShowOriginal ? " — currently showing originals." : "."));
         return translated;
     }
 
@@ -470,7 +545,7 @@ public static class TranslationSync
             var dict = TranslationStore.LoadNonEmptyOverrides(mod.Id, language, table);
             if (dict.Count == 0 && !HasLedger(mod.Id, table)) continue;
             LocTable? lt = TryGetTable(locMgr, table);
-            if (lt == null) continue;
+            if (lt == null) { WarnMissingTable(mod.Id, table, dict.Count); continue; }
             // 일반 주입과 동일하게 SimpleLoc 문법 변환 + SmartFormat 검증 + 장부 기록 후 병합
             // (사용자가 원문 위 편집을 지우면 장부에 적힐 원래 원문으로 되돌아온다).
             n += ApplyToTable(lt, mod.Id, table, dict,
